@@ -1,0 +1,11 @@
+streamlit>=1.40
+pandas
+numpy
+scipy
+plotly
+scikit-learn
+statsmodels
+fpdf2
+openpyxl
+xlrd
+psycopg2-binary

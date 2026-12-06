@@ -1,0 +1,9 @@
+# Base des comptes utilisateurs : ne jamais la publier
+statvision_users.db
+*.db
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets (adresse de la base de données)
+.streamlit/secrets.toml
