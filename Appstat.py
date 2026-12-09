@@ -18,6 +18,7 @@ import re
 import sqlite3
 import time
 from contextlib import closing
+from html import unescape as _unescape
 from contextlib import contextmanager
 import warnings
 from datetime import datetime
@@ -67,7 +68,7 @@ TEXT = "#1f2d3d"
 CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;600;700&display=swap');
-@import url('https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css');
+__FA_IMPORT__
 
 :root { color-scheme: light; }
 .stApp, .stMarkdown, p, label, li, td, th, h1, h2, h3, h4, h5, h6, button, input, textarea {
@@ -228,7 +229,11 @@ section[data-testid="stSidebar"], section[data-testid="stSidebar"] > div { backg
 section[data-testid="stSidebar"] .stButton > button { background: transparent !important; border: 1px solid #7c78d0 !important; }
 </style>
 """
-st.markdown(CSS, unsafe_allow_html=True)
+_APP_DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+_FA_LOCAL = os.path.exists(os.path.join(_APP_DIR, "static", "fa", "css", "all.min.css"))
+_FA_IMPORT = ("@import url('/app/static/fa/css/all.min.css');" if _FA_LOCAL else
+              "@import url('https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css');")
+st.markdown(CSS.replace("__FA_IMPORT__", _FA_IMPORT), unsafe_allow_html=True)
 
 
 # =============================================================================
@@ -239,13 +244,27 @@ def html(s):
     st.markdown(re.sub(r"\n\s*", "\n", s).strip(), unsafe_allow_html=True)
 
 
+def _plain(x):
+    """Texte brut (sans balises HTML) pour le rapport Word."""
+    return re.sub(r"\s+", " ", _unescape(re.sub(r"<[^>]+>", " ", str(x)))).strip()
+
+
+def _capture(item):
+    """Mémorise une sortie affichée pour pouvoir l'ajouter au rapport Word."""
+    st.session_state.setdefault("_buf", []).append(item)
+
+
 def page_title(title, sub, icon):
     html(f'<div class="page-title"><div class="ico"><i class="fa-solid {icon}"></i></div>'
          f'<div><h1>{title}</h1><small>{sub}</small></div></div>')
+    st.session_state["_page"] = title
+    st.session_state["_last_title"] = title
+    st.session_state["_slot"] = st.container()      # emplacement du bouton « Ajouter au rapport »
 
 
 def section(title, icon="fa-chart-simple"):
     html(f'<div class="sec-title"><i class="fa-solid {icon}"></i>{title}</div>')
+    st.session_state["_last_title"] = _plain(title)
 
 
 def vboxes(items):
@@ -254,11 +273,14 @@ def vboxes(items):
         f'<div class="vbox c-{c}"><div class="v">{v}</div><div class="l">{l}</div>'
         f'<div class="i"><i class="fa-solid {i}"></i></div></div>' for v, l, i, c in items)
     html(f'<div class="vgrid">{cells}</div>')
+    _capture({"kind": "table", "title": f"Indicateurs clés : {st.session_state.get('_last_title', '')}",
+              "df": pd.DataFrame({"Indicateur": [_plain(l) for _, l, _, _ in items], "Valeur": [re.sub(r"(?<=\d)\.(?=\d)", ",", _plain(v)) for v, _, _, _ in items]})})
 
 
 def interp(title, *paragraphs):
     body = "".join(f"<p>{p}</p>" for p in paragraphs)
     html(f'<div class="interp"><div class="t"><i class="fa-solid fa-lightbulb"></i> {title}</div>{body}</div>')
+    _capture({"kind": "text", "title": _plain(title), "paras": [_plain(p) for p in paragraphs]})
 
 
 _ICONS = {"ok": "fa-circle-check", "warn": "fa-triangle-exclamation",
@@ -275,7 +297,31 @@ def conditions(items, title="Conditions de validité"):
     rows = "".join(f'<div class="cond {s}"><i class="fa-solid {_ICONS[s]}"></i><div>{t}</div></div>'
                    for s, t in items)
     html(f'<div class="cond-head"><i class="fa-solid fa-clipboard-check"></i>{title}</div>{rows}')
+    _capture({"kind": "cond", "title": _plain(title), "rows": [(s_, _plain(t_)) for s_, t_ in items]})
     return not any(s == "fail" for s, _ in items)
+
+
+_PLACEHOLDER = re.compile(r"^#00000([0-9a-fA-F])$")
+
+
+def _recolor(fig):
+    """Streamlit remplace des couleurs d'emplacement (#000001, #000002…) à l'affichage ; on les fixe avec notre palette
+    pour que l'écran et l'export Word aient les mêmes couleurs."""
+    def one(c):
+        m = _PLACEHOLDER.match(c) if isinstance(c, str) else None
+        return PALETTE[(int(m.group(1), 16) - 1) % len(PALETTE)] if m else c
+    for t in fig.data:
+        for part in ("marker", "line"):
+            o = getattr(t, part, None)
+            if o is None:
+                continue
+            c = getattr(o, "color", None)
+            if isinstance(c, str):
+                o.color = one(c)
+            cs = getattr(o, "colors", None)
+            if cs is not None and not isinstance(cs, str):
+                o.colors = [one(x) for x in cs]
+    return fig
 
 
 def show_fig(fig, key=None):
@@ -285,17 +331,23 @@ def show_fig(fig, key=None):
                       legend=dict(font=dict(color=TEXT)))
     fig.update_xaxes(color=TEXT, gridcolor="#e8edf7", zerolinecolor="#c9d3e8")
     fig.update_yaxes(color=TEXT, gridcolor="#e8edf7", zerolinecolor="#c9d3e8")
+    _recolor(fig)
     try:
         st.plotly_chart(fig, width="stretch", key=key)
     except Exception:
         st.plotly_chart(fig, use_container_width=True, key=key)
+    ttl = _plain(fig.layout.title.text) if fig.layout.title and fig.layout.title.text else st.session_state.get("_last_title", "Graphique")
+    _capture({"kind": "fig", "title": ttl, "fig": fig})
 
 
-def show_df(data, **kw):
+def show_df(data, capture=True, **kw):
     try:
         st.dataframe(data, width="stretch", **kw)
     except Exception:
         st.dataframe(data, use_container_width=True, **kw)
+    if capture and isinstance(data, (pd.DataFrame, pd.Series)) and len(data) <= 500:
+        _capture({"kind": "table", "title": st.session_state.get("_last_title", "Tableau"),
+                  "df": data.to_frame() if isinstance(data, pd.Series) else data.copy()})
 
 
 def btn(label, icon=None, kind="button", **kw):
@@ -503,8 +555,14 @@ def guard():
 def guarded(fn):
     @functools.wraps(fn)
     def wrapper():
+        st.session_state["_buf"] = []
+        st.session_state["_slot"] = None
         with guard():
             fn()
+        slot = st.session_state.get("_slot")
+        if slot is not None and st.session_state.get("_buf") and fn.__name__ != "page_rapport_word":
+            with slot:
+                report_controls()
     return wrapper
 
 
@@ -565,6 +623,7 @@ MODULES = [
     ("fa-chart-line", "Régression", "Régression linéaire multiple et logistique avec diagnostics complets."),
     ("fa-dice", "Sondages", "Tirage (SAS, systématique, stratifié, grappes, PPS) et estimation avec précision."),
     ("fa-timeline", "Séries temporelles", "Décomposition, stationnarité, ACF/PACF, Holt-Winters, ARIMA/SARIMA, prévisions."),
+    ("fa-file-word", "Rapport Word", "Ajoutez tableaux, graphiques et interprétations de chaque page, puis générez un document .docx."),
     ("fa-file-pdf", "Rapport PDF", "Synthèse exportable de la session de travail."),
 ]
 
@@ -684,7 +743,7 @@ def page_donnees():
         if sort_col != "(aucun)":
             view = view.sort_values(sort_col, ascending=asc)
         st.caption(f"{len(view)} ligne(s) affichée(s) sur {len(d.raw)}")
-        show_df(view)
+        show_df(view, capture=False)
 
     with t_types, guard():
         section("Rôle de chaque variable", "fa-tags")
@@ -739,7 +798,7 @@ def page_donnees():
             fiche = pd.DataFrame({"Variable": row.index, "Valeur": row.astype(str).values,
                                   "Rôle": [d.roles[c] for c in row.index]})
             section(f"Fiche d'identité de la ligne n° {int(idx)}", "fa-id-card")
-            show_df(fiche, hide_index=True)
+            show_df(fiche, hide_index=True, capture=False)
 
 
 # =============================================================================
@@ -821,7 +880,7 @@ def page_nettoyage():
         if dup.sum() == 0:
             callout("ok", "Aucun doublon détecté.")
         else:
-            show_df(d.raw[dup].head(200))
+            show_df(d.raw[dup].head(200), capture=False)
             if btn("Supprimer les doublons (garder la première occurrence)", ":material/delete:"):
                 commit(d.raw[~dup], f"Suppression de {int(dup.sum())} doublon(s).")
                 notify(f"{int(dup.sum())} doublon(s) supprimé(s).")
@@ -2521,7 +2580,7 @@ def tab_tirage(d):
             show_df(al, hide_index=True)
         if "chosen" in meta:
             callout("info", "Grappes tirées : " + ", ".join(map(str, meta["chosen"])))
-        show_df(smp.head(500))
+        show_df(smp.head(500), capture=False)
         c1, c2 = st.columns(2)
         with c1:
             btn("Télécharger l'échantillon (CSV)", ":material/download:", kind="download", data=smp.to_csv(index=False).encode("utf-8-sig"),
@@ -3046,6 +3105,367 @@ def page_series():
 
 
 # =============================================================================
+# RAPPORT WORD (ajout des sorties de chaque page, puis génération du .docx)
+# =============================================================================
+KIND_LABEL = {"fig": "Graphique", "table": "Tableau", "text": "Interprétation", "cond": "Conditions"}
+STATUS_LABEL = {"ok": "Satisfaite", "warn": "À surveiller", "fail": "Non satisfaite", "info": "Information"}
+
+
+def fig_to_png(fig):
+    """Image PNG d'un graphique Plotly (nécessite kaleido) ; None si la conversion est impossible."""
+    try:
+        f = go.Figure(fig)
+        f.update_layout(template="plotly_white", font=dict(family="Arial, Helvetica, sans-serif", color=TEXT))
+        return f.to_image(format="png", width=1000, height=560, scale=2)
+    except Exception:
+        return None
+
+
+def report_controls():
+    """Bloc affiché sous le titre de chaque page : ajoute ses sorties au rapport."""
+    buf = st.session_state.get("_buf", [])
+    page = st.session_state.get("_page", "Analyse")
+    n_in = len(st.session_state.get("report_items", []))
+    with st.expander(f"Ajouter cette analyse au rapport Word   ({n_in} élément(s) déjà dans le rapport)"):
+        mode = st.radio("Que voulez-vous ajouter ?", ["Tout ce qui est affiché sur la page", "Je choisis les éléments"],
+                        key=f"rc_mode_{page}")
+        labels = [f"{i + 1}. {KIND_LABEL[b['kind']]} : {b['title'][:80]}" for i, b in enumerate(buf)]
+        chosen = st.multiselect("Éléments à ajouter :", labels, key=f"rc_sel_{page}") if mode.startswith("Je") else labels
+        if btn("Ajouter au rapport", ":material/note_add:", key=f"rc_add_{page}"):
+            if not chosen:
+                callout("warn", "Aucun élément sélectionné.")
+            else:
+                items, no_img = st.session_state.setdefault("report_items", []), 0
+                for lab in chosen:
+                    b = buf[labels.index(lab)]
+                    it = {"section": page, "kind": b["kind"], "title": b["title"]}
+                    if b["kind"] == "fig":
+                        it["png"] = fig_to_png(b["fig"])
+                        no_img += it["png"] is None
+                    elif b["kind"] == "table":
+                        it["df"] = b["df"]
+                    elif b["kind"] == "text":
+                        it["paras"] = b["paras"]
+                    else:
+                        it["rows"] = b["rows"]
+                    items.append(it)
+                log_action(f"Rapport Word : {len(chosen)} élément(s) ajouté(s) depuis « {page} ».")
+                if no_img:
+                    notify(f"{len(chosen)} élément(s) ajouté(s), mais {no_img} graphique(s) n'ont pas pu être convertis en image "
+                           "(installez kaleido==0.2.1 avec plotly &lt; 6) : ils seront remplacés par une note dans le Word.", "warn")
+                else:
+                    notify(f"{len(chosen)} élément(s) ajouté(s) au rapport. Ouvrez « Rapport Word » pour générer le document.")
+                st.rerun()
+
+
+def _fmt_cell(v):
+    if v is None or (isinstance(v, float) and np.isnan(v)):
+        return ""
+    if isinstance(v, (float, np.floating)):
+        a = abs(float(v))
+        if a != 0 and (a < 1e-3 or a >= 1e7):
+            return f"{v:.4g}".replace(".", ",").replace("-", "\u2212")
+        return f"{v:,.4f}".rstrip("0").rstrip(".").replace(",", "\u00a0").replace(".", ",").replace("-", "\u2212")
+    if isinstance(v, (pd.Timestamp, datetime)):
+        return v.strftime("%Y-%m-%d")
+    return str(v)
+
+
+def build_docx(items, o):
+    """Construit le document Word (python-docx) à partir des éléments choisis."""
+    from docx import Document
+    from docx.enum.table import WD_TABLE_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Cm, Pt, RGBColor
+
+    color = o["style"].startswith("Couleur")
+    ACC = RGBColor(0x1D, 0x4E, 0xD8) if color else RGBColor(0, 0, 0)
+    HEAD_FILL, HEAD_TXT = ("2563EB", RGBColor(255, 255, 255)) if color else ("D9D9D9", RGBColor(0, 0, 0))
+    ZEBRA, NOTE_FILL, NOTE_BAR = ("EEF3FE", "EEF3FE", "7C3AED") if color else ("F2F2F2", "F2F2F2", "000000")
+
+    doc = Document()
+    zoom = doc.settings.element.find(qn("w:zoom"))
+    if zoom is not None and zoom.get(qn("w:percent")) is None:
+        zoom.set(qn("w:percent"), "100")
+    sec = doc.sections[0]
+    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
+    sec.left_margin = sec.right_margin = Cm(2.2)
+    sec.top_margin = sec.bottom_margin = Cm(2.2)
+
+    def set_font(style, size, bold=None, rgb=None):
+        style.font.name = "Calibri"
+        style.font.size = Pt(size)
+        if bold is not None:
+            style.font.bold = bold
+        if rgb is not None:
+            style.font.color.rgb = rgb
+        rpr = style.element.get_or_add_rPr()
+        rf = rpr.find(qn("w:rFonts"))
+        if rf is None:
+            rf = OxmlElement("w:rFonts")
+            rpr.append(rf)
+        for a in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+            rf.set(qn(a), "Calibri")
+
+    set_font(doc.styles["Normal"], 11)
+    set_font(doc.styles["Title"], 24, True, ACC)
+    set_font(doc.styles["Heading 1"], 16, True, ACC)
+    set_font(doc.styles["Heading 2"], 13, True, ACC)
+    set_font(doc.styles["List Bullet"], 10.5)
+
+    def shade(cell, fill):
+        tcPr = cell._tc.get_or_add_tcPr()
+        shd = OxmlElement("w:shd")
+        shd.set(qn("w:val"), "clear")
+        shd.set(qn("w:color"), "auto")
+        shd.set(qn("w:fill"), fill)
+        tcPr.append(shd)
+
+    def left_bar(cell, rgb):
+        tcPr = cell._tc.get_or_add_tcPr()
+        b = OxmlElement("w:tcBorders")
+        for side, sz, col in (("top", 0, "auto"), ("left", 24, rgb), ("bottom", 0, "auto"), ("right", 0, "auto")):
+            e = OxmlElement(f"w:{side}")
+            e.set(qn("w:val"), "single" if sz else "nil")
+            if sz:
+                e.set(qn("w:sz"), str(sz))
+                e.set(qn("w:space"), "0")
+                e.set(qn("w:color"), col)
+            b.append(e)
+        tcPr.append(b)
+
+    # ----- en-tête du document -----
+    doc.add_paragraph(o["title"], style="Title")
+    if o.get("subtitle"):
+        p = doc.add_paragraph(o["subtitle"])
+        p.runs[0].font.size = Pt(13)
+        p.runs[0].font.color.rgb = RGBColor(0x55, 0x60, 0x70) if color else RGBColor(0x40, 0x40, 0x40)
+    p = doc.add_paragraph(f"Auteur : {o['author']}    |    Date : {o['date']}")
+    p.runs[0].font.size = Pt(10)
+    p.paragraph_format.space_after = Pt(10)
+    doc.core_properties.title, doc.core_properties.author = o["title"], o["author"]
+
+    def paragraphs(text):
+        for block in [b.strip() for b in re.split(r"\n\s*\n", text or "") if b.strip()]:
+            doc.add_paragraph(block.replace("\n", " "))
+
+    if (o.get("intro") or "").strip():
+        doc.add_heading("Introduction", level=1)
+        paragraphs(o["intro"])
+
+    # ----- pied de page : numéro -----
+    fp = sec.footer.paragraphs[0]
+    fp.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    r = fp.add_run("Page ")
+    r.font.size = Pt(9)
+    r2 = fp.add_run()
+    r2.font.size = Pt(9)
+    for t, txt in (("begin", None), (None, "PAGE"), ("end", None)):
+        if t:
+            el = OxmlElement("w:fldChar")
+            el.set(qn("w:fldCharType"), t)
+        else:
+            el = OxmlElement("w:instrText")
+            el.set(qn("xml:space"), "preserve")
+            el.text = txt
+        r2._r.append(el)
+
+    def caption(text, above=False):
+        p = doc.add_paragraph()
+        run = p.add_run(text)
+        run.italic = True
+        run.font.size = Pt(9.5)
+        if above:
+            p.paragraph_format.keep_with_next = True
+            p.paragraph_format.space_before = Pt(8)
+            p.paragraph_format.space_after = Pt(3)
+        else:
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_after = Pt(10)
+
+    cur, nf, nt = None, 0, 0
+    for it in items:
+        if it["section"] != cur:
+            cur = it["section"]
+            doc.add_heading(cur, level=1)
+        kind = it["kind"]
+        if kind == "fig":
+            nf += 1
+            if it.get("png"):
+                doc.add_picture(io.BytesIO(it["png"]), width=Cm(15.5))
+                doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+                doc.paragraphs[-1].paragraph_format.keep_with_next = True
+                caption(f"Figure {nf} : {it['title']}")
+            else:
+                caption(f"Figure {nf} : {it['title']} [graphique non exporté : bibliothèque kaleido indisponible]")
+        elif kind == "table":
+            nt += 1
+            df = it["df"].copy()
+            if not isinstance(df.index, pd.RangeIndex) or df.index.name:
+                anonymous = df.index.name is None and not isinstance(df.index, pd.MultiIndex)
+                df = df.reset_index()
+                if anonymous:
+                    df = df.rename(columns={"index": ""})
+            df.columns = [" ".join(map(str, c)) if isinstance(c, tuple) else str(c) for c in df.columns]
+            total = len(df)
+            df = df.head(40)
+            caption(f"Tableau {nt} : {it['title']}", above=True)
+            nc = len(df.columns)
+            size = Pt(9) if nc <= 6 else Pt(8) if nc <= 8 else Pt(7) if nc <= 10 else Pt(6.5)
+            tb = doc.add_table(rows=1, cols=nc)
+            tb.style = "Table Grid"
+            tb.alignment = WD_TABLE_ALIGNMENT.CENTER
+            widths = None
+            if nc >= 5:      # première colonne (libellés) plus large, les autres se partagent le reste
+                longest = max([len(_fmt_cell(v)) for v in df.iloc[:, 0]] + [4])
+                w0 = min(max(0.19 * longest, 2.2), 4.5)
+                widths = [Cm(w0)] + [Cm((16.6 - w0) / (nc - 1))] * (nc - 1)
+                tb.autofit = False
+                for j, w_ in enumerate(widths):
+                    tb.columns[j].width = w_
+                if nc > 10:   # marges de cellule réduites pour les tableaux très larges
+                    mar = OxmlElement("w:tblCellMar")
+                    for side in ("left", "right"):
+                        e = OxmlElement(f"w:{side}")
+                        e.set(qn("w:w"), "28")
+                        e.set(qn("w:type"), "dxa")
+                        mar.append(e)
+                    look = tb._tbl.tblPr.find(qn("w:tblLook"))
+                    (look.addprevious(mar) if look is not None else tb._tbl.tblPr.append(mar))
+            hdr = tb.rows[0]
+            hdr._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+            for j, c in enumerate(df.columns):
+                cell = hdr.cells[j]
+                if widths:
+                    cell.width = widths[j]
+                cell.text = ""
+                run = cell.paragraphs[0].add_run(c)
+                run.bold, run.font.size, run.font.color.rgb = True, size, HEAD_TXT
+                shade(cell, HEAD_FILL)
+            for i, (_, row) in enumerate(df.iterrows()):
+                cells = tb.add_row().cells
+                for j, v in enumerate(row):
+                    if widths:
+                        cells[j].width = widths[j]
+                    txt = _fmt_cell(v)
+                    cells[j].text = ""
+                    par = cells[j].paragraphs[0]
+                    run = par.add_run(txt)
+                    run.font.size = size
+                    if isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool):
+                        par.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+                    if i % 2 == 1:
+                        shade(cells[j], ZEBRA)
+            if total > 40:
+                p = doc.add_paragraph(f"Extrait : 40 premières lignes sur {total}.")
+                p.runs[0].italic = True
+                p.runs[0].font.size = Pt(8.5)
+            doc.add_paragraph().paragraph_format.space_after = Pt(4)
+        elif kind == "text":
+            tb = doc.add_table(rows=1, cols=1)
+            tb.alignment = WD_TABLE_ALIGNMENT.CENTER
+            cell = tb.rows[0].cells[0]
+            left_bar(cell, NOTE_BAR)      # tcBorders doit précéder shd dans le schéma
+            shade(cell, NOTE_FILL)
+            cell.text = ""
+            pr = cell.paragraphs[0]
+            rr = pr.add_run(it["title"])
+            rr.bold, rr.font.color.rgb = True, ACC
+            for para in it["paras"]:
+                pp = cell.add_paragraph(para)
+                pp.paragraph_format.space_after = Pt(3)
+            doc.add_paragraph().paragraph_format.space_after = Pt(4)
+        else:   # conditions de validité
+            p = doc.add_paragraph()
+            run = p.add_run(it["title"])
+            run.bold = True
+            p.paragraph_format.keep_with_next = True
+            for st_, txt in it["rows"]:
+                bp = doc.add_paragraph(style="List Bullet")
+                lab = bp.add_run(f"{STATUS_LABEL.get(st_, '')} : ")
+                lab.bold = True
+                bp.add_run(txt)
+
+    if (o.get("conclusion") or "").strip():
+        doc.add_heading("Conclusion", level=1)
+        paragraphs(o["conclusion"])
+    out = io.BytesIO()
+    doc.save(out)
+    return out.getvalue()
+
+
+def page_rapport_word():
+    page_title("Rapport Word", "Assembler les résultats de vos analyses et générer un document .docx", "fa-file-word")
+    items = st.session_state.setdefault("report_items", [])
+    if not items:
+        callout("info", "Le rapport est vide. Sur chaque page d'analyse (Exploration, Liaisons, ACP, Régression, Sondages, Séries…), "
+                        "ouvrez le bloc <b>« Ajouter cette analyse au rapport Word »</b> sous le titre de la page, puis cliquez sur "
+                        "<b>Ajouter au rapport</b>. Revenez ensuite ici pour générer le document.")
+        return
+    vboxes([(len(items), "Éléments dans le rapport", "fa-layer-group", "blue"),
+            (sum(i["kind"] == "fig" for i in items), "Graphiques", "fa-chart-column", "green"),
+            (sum(i["kind"] == "table" for i in items), "Tableaux", "fa-table", "purple"),
+            (sum(i["kind"] in ("text", "cond") for i in items), "Textes", "fa-align-left", "orange")])
+    section("Contenu : ordre, titres et éléments à garder", "fa-list-ol")
+    st.caption("Modifiez le numéro d'ordre pour déplacer un élément, décochez « Garder » pour l'exclure, et corrigez les titres si besoin.")
+    tab = pd.DataFrame({"Ordre": range(1, len(items) + 1), "Garder": True, "Section": [i["section"] for i in items],
+                        "Type": [KIND_LABEL[i["kind"]] for i in items], "Titre": [i["title"] for i in items]})
+    ed = editor(tab, hide_index=True, key=f"report_editor_{len(items)}", disabled=["Section", "Type"],
+                column_config={"Ordre": st.column_config.NumberColumn("Ordre", min_value=1, step=1),
+                               "Garder": st.column_config.CheckboxColumn("Garder")})
+    c1, c2 = st.columns(2)
+    if c1.button("Retirer les éléments non gardés du rapport"):
+        keep = [k for k, g in zip(range(len(items)), ed["Garder"]) if g]
+        st.session_state.report_items = [items[k] for k in keep]
+        notify("Éléments retirés.", "info")
+        st.rerun()
+    if c2.button("Vider tout le rapport"):
+        st.session_state.report_items = []
+        st.session_state.pop("docx_bytes", None)
+        notify("Rapport vidé.", "info")
+        st.rerun()
+
+    section("Informations du document", "fa-heading")
+    c1, c2 = st.columns(2)
+    title = c1.text_input("Titre du rapport :", "Rapport d'analyse statistique")
+    author = c2.text_input("Auteur :", st.session_state.get("user_name", ""))
+    c1, c2 = st.columns(2)
+    subtitle = c1.text_input("Sous-titre (cours, établissement…) :", "")
+    date = c2.text_input("Date :", f"{datetime.now():%d/%m/%Y}")
+    style = st.radio("Style :", ["Couleur (bleu, violet)", "Noir et blanc sobre"], horizontal=True)
+    intro = st.text_area("Introduction (facultatif) :", "", height=90)
+    conclusion = st.text_area("Conclusion (facultatif) :", "", height=90)
+
+    if btn("Générer le document Word", ":material/description:", key="gen_docx"):
+        order = ed.assign(_k=range(len(ed))).query("Garder").sort_values(["Ordre", "_k"], kind="stable")
+        chosen = []
+        for _, r in order.iterrows():
+            it = dict(items[int(r["_k"])])
+            it["title"] = str(r["Titre"]).strip() or it["title"]
+            chosen.append(it)
+        if not chosen:
+            callout("fail", "Aucun élément gardé : cochez au moins un élément.")
+        else:
+            try:
+                data = build_docx(chosen, {"title": title or "Rapport", "author": author or "Auteur", "subtitle": subtitle,
+                                           "date": date, "style": style, "intro": intro, "conclusion": conclusion})
+                st.session_state.docx_bytes = data
+                st.session_state.docx_name = f"rapport_{datetime.now():%Y%m%d_%H%M%S}.docx"
+                log_action(f"Génération du rapport Word : {len(chosen)} élément(s).")
+            except ImportError:
+                callout("fail", "La bibliothèque python-docx est absente : exécutez « pip install python-docx » (voir requirements.txt).")
+            except Exception as e:
+                callout("fail", f"Erreur lors de la génération du document : {e}")
+    if st.session_state.get("docx_bytes"):
+        callout("ok", "Document généré. Téléchargez-le ci-dessous (ouvrez-le avec Word ou LibreOffice).")
+        btn("Télécharger le rapport Word", ":material/download:", kind="download", data=st.session_state.docx_bytes,
+            file_name=st.session_state.docx_name,
+            mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+# =============================================================================
 # RAPPORT PDF
 # =============================================================================
 def pdf_txt(s):
@@ -3146,7 +3566,7 @@ def page_historique():
         callout("info", "Aucun rapport PDF généré pour le moment.")
     section("Journal des opérations", "fa-list-check")
     if st.session_state.history_logs:
-        show_df(pd.DataFrame({"Opération": st.session_state.history_logs}), hide_index=True)
+        show_df(pd.DataFrame({"Opération": st.session_state.history_logs}), hide_index=True, capture=False)
     else:
         callout("info", "Aucune opération enregistrée.")
 
@@ -3402,14 +3822,18 @@ def build_navigation():
             P(page_sondages, title="Sondages", icon=":material/casino:", url_path="sondages"),
             P(page_series, title="Séries temporelles", icon=":material/timeline:", url_path="series")],
         "Sortie": [
+            P(page_rapport_word, title="Rapport Word", icon=":material/description:", url_path="rapport-word"),
             P(page_rapport, title="Rapport PDF", icon=":material/picture_as_pdf:", url_path="rapport"),
             P(page_historique, title="Historique", icon=":material/history:", url_path="historique"),
-            P(page_compte, title="Mon compte", icon=":material/manage_accounts:", url_path="compte")],
+            *([] if os.environ.get("STATVISION_LOCAL") == "1" else
+              [P(page_compte, title="Mon compte", icon=":material/manage_accounts:", url_path="compte")])],
     })
 
 
 def main():
     init_state()
+    if os.environ.get("STATVISION_LOCAL") == "1" and not st.session_state.authenticated:
+        start_session("Utilisateur local", "local@localhost")      # mode local : sans compte
     if not st.session_state.authenticated:
         login_screen()
         st.stop()
@@ -3421,7 +3845,7 @@ def main():
     nav = build_navigation()
     with st.sidebar:
         st.markdown("---")
-        if btn("Déconnexion", ":material/logout:", key="logout"):
+        if os.environ.get("STATVISION_LOCAL") != "1" and btn("Déconnexion", ":material/logout:", key="logout"):
             st.session_state.clear()
             st.rerun()
     flash = st.session_state.pop("flash", None)

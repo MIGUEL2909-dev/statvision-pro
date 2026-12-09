@@ -15,7 +15,7 @@ vérification des conditions d'utilisation avant chaque calcul.
 | Analyse multidimensionnelle | ACP, AFC, classification (CAH, k-means, supervisée), régression linéaire et logistique |
 | Sondages | Taille d'échantillon, tirage (simple, systématique, stratifié, grappes, PPS), estimation avec effet de plan |
 | Séries temporelles | Décomposition, stationnarité (ADF/KPSS), ACF/PACF, lissage exponentiel, Holt-Winters, ARIMA/SARIMA |
-| Sortie | Rapport PDF, historique des opérations, gestion du compte |
+| Sortie | Rapport Word (assemblage des tableaux, graphiques et interprétations de chaque page), rapport PDF, historique, compte |
 
 Principe de fonctionnement : les **identifiants ne sont jamais traités comme des mesures**, et chaque module
 affiche ses conditions de validité (effectifs, normalité, colinéarité, KMO, etc.) avant de calculer.
@@ -44,6 +44,26 @@ redémarrages. Voir `.streamlit/secrets.toml.example`.
 - Ne publiez jamais `statvision_users.db` ni `.streamlit/secrets.toml` (déjà dans `.gitignore`).
 - Sur Streamlit Community Cloud, sans base externe, le disque est temporaire : les comptes sont perdus au redémarrage.
 
+## Rapport Word
+
+Sur chaque page d'analyse, le bloc **« Ajouter cette analyse au rapport Word »** (sous le titre) ajoute les tableaux, graphiques,
+conditions de validité et interprétations de la page. La page **Rapport Word** permet ensuite de réordonner, retitrer ou retirer
+des éléments, puis de générer un `.docx` (style couleur ou noir et blanc). Les graphiques sont convertis en images avec
+`kaleido==0.2.1` (associé à `plotly<6`, voir `requirements.txt`) ; sans kaleido, le document contient une note à la place de l'image.
+
+## Utilisation locale, hors connexion (Windows)
+
+Les icônes (Font Awesome) sont fournies dans `static/`, les graphiques et les calculs sont locaux : l'application
+fonctionne sans internet une fois installée.
+
+1. Installer Python 3.12 (64 bits), en cochant « Add python.exe to PATH ».
+2. Double-cliquer sur `Installer_StatVision.bat` (internet requis une seule fois), puis sur `Lancer_StatVision.bat`.
+3. Sans internet : préparer un dossier avec `Preparer_hors_ligne.bat` sur un PC connecté, copier sur clé USB,
+   puis `Installer_hors_ligne.bat` sur chaque PC.
+
+Le mode local (variable `STATVISION_LOCAL=1`, définie par `Lancer_StatVision.bat`) supprime l'écran de connexion.
+Voir `LISEZMOI_LOCAL.txt` pour le détail.
+
 ## Déploiement
 
 1. Poussez le dépôt sur GitHub.
@@ -55,6 +75,8 @@ redémarrages. Voir `.streamlit/secrets.toml.example`.
 ```
 Appstat.py              application complète
 requirements.txt        dépendances
+static/fa/              icônes Font Awesome (usage hors connexion)
+*.bat, LISEZMOI_LOCAL.txt  installation et lancement sous Windows
 .streamlit/config.toml  thème
 .streamlit/secrets.toml.example  modèle de configuration de la base
 .gitignore              exclut la base des comptes

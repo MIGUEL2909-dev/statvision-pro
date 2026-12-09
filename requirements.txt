@@ -2,10 +2,12 @@ streamlit>=1.40
 pandas
 numpy
 scipy
-plotly
+plotly>=5.20,<6
+kaleido==0.2.1
 scikit-learn
 statsmodels
 fpdf2
+python-docx
 openpyxl
 xlrd
 psycopg2-binary
