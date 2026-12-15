@@ -78,7 +78,8 @@ __FA_IMPORT__
 header[data-testid="stHeader"] { background: #ffffff !important; border-bottom: 3px solid #2563eb; }
 header[data-testid="stHeader"] * { color: #333333 !important; }
 footer { visibility: hidden; }
-.block-container { padding-top: 1.6rem; max-width: 1450px; }
+.block-container, [data-testid="stMainBlockContainer"] { padding-top: 4.8rem !important; max-width: 1450px; }
+[data-testid="stCaptionContainer"] { opacity: 1 !important; }
 
 /* ---------- Texte de la zone principale ---------- */
 [data-testid="stMain"] h1, [data-testid="stMain"] h2, [data-testid="stMain"] h3,
