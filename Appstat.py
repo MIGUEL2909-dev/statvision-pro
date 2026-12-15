@@ -631,12 +631,13 @@ MODULES = [
 def page_accueil():
     d = get_ctx()
     name = st.session_state.user_name
+    hello = "Bienvenue" if name == "Utilisateur local" else f"Bienvenue, <b>{name}</b>"
     html(f"""
     <div class="hero">
     <h1>STAT<b>VISION</b> PRO</h1>
     <div class="sub">Analyse statistique, analyse des données, sondages et séries temporelles</div>
-    <p style="margin-top:12px">Bienvenue, <b>{name}</b>. Base active : <b>{st.session_state.dataset_name}</b>.
-    Chaque module vérifie les conditions d'utilisation avant de calculer, et les identifiants ne sont jamais traités comme des mesures.</p>
+    <p style="margin-top:12px">{hello}. Choisissez un module dans le menu pour commencer.
+    Base active : <b>{st.session_state.dataset_name}</b>.</p>
     </div>""")
     vboxes([(d.df.shape[0], "Observations", "fa-table-list", "blue"),
             (d.df.shape[1], "Variables", "fa-columns", "green"),
